@@ -3,9 +3,12 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+pub mod guard;
+pub use guard::{Guard, KeyName, Rate, RateLimitConfig};
+
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Query, Request, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Extension, FromRequest, Multipart, Query, Request, State};
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -27,6 +30,7 @@ pub struct ServerConfig {
     pub inference_slots: usize,
     /// key name -> secret
     pub api_keys: Vec<(String, String)>,
+    pub limits: RateLimitConfig,
 }
 
 impl ServerConfig {
@@ -44,15 +48,18 @@ impl ServerConfig {
 pub struct AppState {
     pub engine: Arc<Engine>,
     pub config: ServerConfig,
+    pub guard: Arc<Guard>,
     slots: Arc<Semaphore>,
 }
 
 impl AppState {
     pub fn new(engine: Engine, config: ServerConfig) -> Self {
         let slots = Arc::new(Semaphore::new(config.inference_slots.max(1)));
+        let guard = Arc::new(Guard::new(&config.api_keys, &config.limits));
         Self {
             engine: Arc::new(engine),
             config,
+            guard,
             slots,
         }
     }
@@ -64,6 +71,7 @@ pub struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -72,7 +80,13 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            retry_after: None,
         }
+    }
+    pub(crate) fn rate_limited(message: &str, retry_after_secs: u64) -> Self {
+        let mut e = Self::new(StatusCode::TOO_MANY_REQUESTS, "rate_limited", message);
+        e.retry_after = Some(retry_after_secs);
+        e
     }
     fn invalid(message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, "invalid_request", message)
@@ -103,11 +117,16 @@ impl From<OcrError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
+        let mut res = (
             self.status,
             Json(json!({ "error": { "code": self.code, "message": self.message } })),
         )
-            .into_response()
+            .into_response();
+        if let Some(secs) = self.retry_after {
+            res.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
+        res
     }
 }
 
@@ -124,14 +143,15 @@ fn panic_response(_: Box<dyn std::any::Any + Send + 'static>) -> Response {
 pub fn build_router(state: Arc<AppState>) -> Router {
     // Body limit slightly above the file limit so multipart framing does not trip it.
     let limit = state.config.max_body_bytes + 64 * 1024;
-    Router::new()
-        .route("/v1/ocr", post(ocr))
-        .route("/v1/health", get(health))
-        .route("/v1/info", get(info_handler))
-        .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such route") })
-        .layer(DefaultBodyLimit::max(limit))
-        .layer(CatchPanicLayer::custom(panic_response))
-        .with_state(state)
+    guard::assemble(
+        state.guard.clone(),
+        post(ocr),
+        get(info_handler),
+        get(health),
+    )
+    .layer(DefaultBodyLimit::max(limit))
+    .layer(CatchPanicLayer::custom(panic_response))
+    .with_state(state)
 }
 
 async fn health(State(s): State<Arc<AppState>>) -> Json<serde_json::Value> {
@@ -160,31 +180,6 @@ async fn info_handler(State(s): State<Arc<AppState>>) -> Json<serde_json::Value>
             "maxPages": s.engine.pdf_supported().then_some(s.config.max_pages)
         }
     }))
-}
-
-/// Constant-time-ish comparison (length leak only).
-fn ct_eq(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
-}
-
-fn authenticate<'a>(s: &'a AppState, headers: &HeaderMap) -> Result<&'a str, ApiError> {
-    let given = headers
-        .get("x-api-key")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-    let mut found = None;
-    for (name, key) in &s.config.api_keys {
-        if ct_eq(given, key) {
-            found = Some(name.as_str());
-        }
-    }
-    found.ok_or_else(|| {
-        ApiError::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthorized",
-            "missing or invalid X-Api-Key",
-        )
-    })
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -305,18 +300,11 @@ async fn read_input(
 
 async fn ocr(
     State(s): State<Arc<AppState>>,
-    headers: HeaderMap,
+    Extension(KeyName(key_name)): Extension<KeyName>,
     Query(q): Query<Params>,
     req: Request,
 ) -> Result<Response, ApiError> {
     let started = Instant::now();
-    let key_name = match authenticate(&s, &headers) {
-        Ok(n) => n.to_string(),
-        Err(e) => {
-            warn!("rejected request: invalid api key");
-            return Err(e);
-        }
-    };
     let (body, params) = read_input(req, q, s.config.max_body_bytes).await?;
     if body.len() > s.config.max_body_bytes {
         return Err(ApiError::new(

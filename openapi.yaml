@@ -12,6 +12,9 @@ info:
     is missing the service still serves images and PDFs get `unsupported_format` (see `/v1/info`,
     `/v1/health`).
 
+    Auth: `X-Api-Key` on `/v1/ocr` and `/v1/info`; `/v1/health` is open. Requests are rate limited per API key and per
+    client IP (`429`, code `rate_limited`, `Retry-After` header); limits are per server replica.
+
     PDF coordinates: every page's `width`, `height` and all boxes are pixels at the page's `dpi`
     (1 PDF point = dpi/72 px), origin top-left (Y flipped), page rotation applied. The text-layer
     (`pdf_text`) and OCR (`pdf_ocr`) paths use the same unit.
@@ -62,6 +65,7 @@ paths:
               schema: { $ref: "#/components/schemas/OcrDocument" }
         "400": { $ref: "#/components/responses/InvalidRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
         "413": { $ref: "#/components/responses/TooLarge" }
         "415": { $ref: "#/components/responses/UnsupportedFormat" }
         "422": { $ref: "#/components/responses/DecodeFailed" }
@@ -86,14 +90,15 @@ paths:
   /v1/info:
     get:
       operationId: info
-      summary: Versions, supported formats and limits
-      security: []
+      summary: Versions, supported formats and limits (requires an API key)
       responses:
         "200":
           description: OK
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Info" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "429": { $ref: "#/components/responses/RateLimited" }
 components:
   securitySchemes:
     ApiKey:
@@ -101,6 +106,13 @@ components:
       in: header
       name: X-Api-Key
   responses:
+    RateLimited:
+      description: "Per-key or per-client-IP rate limit exceeded, or the client IP is locked out after repeated failed authentications (code `rate_limited`). Limits are per replica. Retry after the number of seconds in `Retry-After`."
+      headers:
+        Retry-After:
+          description: Seconds to wait before retrying (integer >= 1).
+          schema: { type: integer, minimum: 1 }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     InvalidRequest:
       description: "Bad option value, unknown profile, empty body, malformed multipart (code `invalid_request`)."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -131,7 +143,7 @@ components:
             code:
               type: string
               description: Stable machine-readable code. New codes may be added within /v1.
-              enum: [unauthorized, invalid_request, unsupported_format, too_large, decode_failed, pdf_encrypted, pdf_corrupt, internal, not_found]
+              enum: [unauthorized, invalid_request, unsupported_format, too_large, decode_failed, pdf_encrypted, pdf_corrupt, internal, not_found, rate_limited]
             message: { type: string }
     BBox:
       type: object

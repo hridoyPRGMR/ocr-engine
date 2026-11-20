@@ -53,7 +53,12 @@ guaranteed stable; host your own copy for production (`OCR_MODELS_BASE_URL`, `DE
 
 | Variable | Default | Meaning |
 | :-- | :-- | :-- |
-| `OCR_API_KEYS` | (empty = all `/v1/ocr` requests get 401) | `name1:secret1,name2:secret2`; the name is logged per request, never the secret |
+| `OCR_API_KEYS` | (empty = all `/v1/ocr` and `/v1/info` requests get 401) | `name1:secret1,name2:secret2`; the name is logged per request, never the secret |
+| `OCR_RATE_LIMIT_PER_KEY` | `60/min:10` | default per-API-key limit on `/v1/ocr` (token bucket keyed by key *name*). Format `N/sec`, `N/min` or `N/hour`, optional `:burst` (bucket size, default `N`). `0` or `off` disables |
+| `OCR_RATE_LIMIT_OVERRIDES` | (none) | per-key overrides, `name:rate[,name:rate]`, e.g. `copilot:120/min,batch:30/min:5`, `batch:off`. A name not in `OCR_API_KEYS` logs a warning |
+| `OCR_RATE_LIMIT_PER_IP` | `120/min:30` | per-client-IP limit on every route **except `/v1/health`**, applied before authentication |
+| `OCR_AUTH_FAILURES_PER_IP` | `10/min:10` | failed authentications per client IP. When the bucket is exhausted the IP is locked out (429 on every route except health) until the bucket would be completely refilled (`burst / rate`, 1 min by default). `off` disables |
+| `OCR_TRUST_FORWARDED_FOR` | `false` | see "Rate limiting" below |
 | `OCR_MODELS_DIR` | `models` | directory with the two `.onnx` models |
 | `OCR_PROFILES_PATH` | embedded `config/profiles.toml` | TOML file replacing the profiles |
 | `OCR_BIND` | `0.0.0.0:8080` | listen address |
@@ -65,6 +70,38 @@ guaranteed stable; host your own copy for production (`OCR_MODELS_BASE_URL`, `DE
 | `OCR_PDFIUM_PATH` | `vendor/pdfium`, then the system loader | libpdfium **file or directory** (a directory is searched for `libpdfium.so` and `lib/libpdfium.so`). If set but unloadable, PDF is disabled (warning logged), the server still starts |
 | `OCR_MAX_PAGES` | `20` | max pages processed per PDF (after the `pages` option); more -> `too_large` |
 | `OCR_PDF_DPI` | `200` | rasterization DPI for scanned pages, and the unit of all PDF coordinates (see below) |
+
+## Rate limiting and authentication
+
+- `/v1/health` is open (Container Apps probes) and returns only `status`, `modelsLoaded`, `pdfSupported`.
+  It is neither authenticated nor rate limited.
+- `/v1/ocr` and `/v1/info` require a valid `X-Api-Key` (checked before the body is read).
+- Order of checks: per-IP lockout and per-IP limit -> authentication -> per-key limit (`/v1/ocr` only).
+  Failed authentications are counted per IP; too many and that IP gets `429` for everything but
+  health until the lockout ends.
+- Over-limit responses: `429`, `{ "error": { "code": "rate_limited", "message": ... } }` and a
+  `Retry-After` header (whole seconds, >= 1). Warn logs carry the key name or client IP (never the
+  secret) and are themselves throttled to one line per key/IP per minute.
+- Buckets are token buckets ([`governor`](https://crates.io/crates/governor)). Malformed values in any
+  `OCR_RATE_LIMIT_*` / `OCR_AUTH_FAILURES_PER_IP` / `OCR_TRUST_FORWARDED_FOR` variable make the server
+  exit with status 2 and a message naming the variable.
+- Memory: IP buckets are evicted by a sweep every 30 s once idle (fully refilled), so a spray of
+  distinct IPs cannot grow state beyond what arrived within roughly one refill window. IPv6 clients are
+  keyed by their /64 prefix.
+
+**Client IP.** By default the socket peer address. With `OCR_TRUST_FORWARDED_FOR=true` the
+**right-most** `X-Forwarded-For` entry is used (falling back to the peer address if the header is missing
+or unparseable). The right-most entry is the one appended by the nearest proxy (the ingress); entries to
+its left are supplied by the client and can be forged, so they are never used. Enable it only when the
+service is reachable *exclusively* through a proxy that appends the real client address, e.g.
+**Azure Container Apps** (Envoy ingress). Behind such an ingress without it, every request shares the
+ingress's address as peer and the per-IP limits would throttle all clients together. Never enable it
+on a directly exposed server: any client could then pick its own IP. If more than one trusted proxy
+sits in front, the right-most entry is the nearest proxy's, not the client's.
+
+**Limits are per replica.** State is in memory and not shared, so the effective cluster-wide limit is
+`limit x replicas` (and a client load-balanced across replicas is counted separately on each). Cap the
+maximum replica count in Container Apps (scale rule `maxReplicas`) so the worst case stays bounded.
 
 ## PDF support
 
@@ -112,7 +149,7 @@ semaphore, never on the async runtime. Nothing is written to disk (documents are
 
 ## API
 
-Full contract: [`openapi.yaml`](openapi.yaml). Auth: `X-Api-Key` on `/v1/ocr` (health and info are open).
+Full contract: [`openapi.yaml`](openapi.yaml). Auth: `X-Api-Key` on `/v1/ocr` and `/v1/info`; only `/v1/health` is open.
 
 ```sh
 # raw body
@@ -124,7 +161,7 @@ curl -s -H 'X-Api-Key: secret1' -F file=@scan.jpg -F granularity=words -F profil
   http://localhost:8080/v1/ocr
 
 curl -s http://localhost:8080/v1/health   # {"modelsLoaded":true,"pdfSupported":true,"status":"ok"}
-curl -s http://localhost:8080/v1/info
+curl -s -H 'X-Api-Key: secret1' http://localhost:8080/v1/info
 ```
 
 ```sh
@@ -142,6 +179,7 @@ Errors are always `{ "error": { "code", "message" } }`:
 | code | HTTP | when |
 | :-- | :-- | :-- |
 | `unauthorized` | 401 | missing/invalid key |
+| `rate_limited` | 429 | per-key or per-IP limit exceeded, or IP locked out after repeated failed auth; `Retry-After` header in seconds |
 | `invalid_request` | 400 | bad option, unknown profile, empty body, bad multipart |
 | `unsupported_format` | 415 | unknown type, HEIC, or PDF while libpdfium is not loaded |
 | `too_large` | 413 | body over byte limit, image/PDF page over pixel limit (PDF pages shrink DPI instead), PDF over `maxPages` |
