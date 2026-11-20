@@ -2,3 +2,4 @@ target/
 models/*.rten
 models/*.onnx
 models/*.tmp
+vendor/

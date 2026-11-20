@@ -17,6 +17,7 @@ fn fixture_text_is_recognized() {
         recognition_model: root.join("models/text-recognition.onnx"),
         profiles_path: None,
         limits: Limits::default(),
+        pdf: Default::default(),
     })
     .expect("models (run scripts/download-models.sh)");
     let data = std::fs::read(root.join("tests/fixtures/sample-report.png")).unwrap();

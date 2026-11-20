@@ -33,9 +33,9 @@ impl BBox {
 #[serde(rename_all = "snake_case")]
 pub enum PageSource {
     Image,
-    /// Reserved for Phase 2.
+    /// PDF page read from its text layer.
     PdfText,
-    /// Reserved for Phase 2.
+    /// PDF page rasterized and recognized.
     PdfOcr,
 }
 
@@ -52,7 +52,10 @@ pub struct OcrDocument {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Page {
+    /// 0-based page number within the source document (always 0 for images). With a `pages`
+    /// selection this is the original page number, not the position in the `pages` array.
     pub index: usize,
+    /// Pixels. For PDF pages: PDF points x `dpi`/72 (see `dpi`).
     pub width: u32,
     pub height: u32,
     pub source: PageSource,
@@ -60,6 +63,10 @@ pub struct Page {
     pub rotation_degrees: i32,
     /// Mean word confidence; `null` when the recognizer provides no confidence.
     pub average_confidence: Option<f32>,
+    /// PDF pages only (`null` for images): the DPI at which `width`, `height` and all boxes on
+    /// this page are expressed (1 px = 72/dpi PDF points). Normally the configured render DPI;
+    /// lower when the page would otherwise exceed the pixel limit.
+    pub dpi: Option<f32>,
     pub lines: Vec<Line>,
 }
 

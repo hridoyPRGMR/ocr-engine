@@ -1,14 +1,20 @@
 openapi: 3.0.3
 info:
   title: OCR Engine API
-  version: 1.0.0
+  version: 1.1.0
   description: |
     Generic, stateless OCR service: turns an image into positioned text.
     Contains no business logic (receipts, invoices, ...). Nothing is stored.
 
     Contract stability: within `/v1` only additive changes are made. Clients must ignore unknown fields.
-    Phase 1 supports images only (JPEG, PNG, WebP, TIFF). PDF and HEIC are detected and rejected with
-    `unsupported_format`.
+    Inputs: images (JPEG, PNG, WebP, TIFF) and PDF (digital, scanned or mixed; decided per page).
+    HEIC is detected and rejected with `unsupported_format`. PDF needs libpdfium on the server; when it
+    is missing the service still serves images and PDFs get `unsupported_format` (see `/v1/info`,
+    `/v1/health`).
+
+    PDF coordinates: every page's `width`, `height` and all boxes are pixels at the page's `dpi`
+    (1 PDF point = dpi/72 px), origin top-left (Y flipped), page rotation applied. The text-layer
+    (`pdf_text`) and OCR (`pdf_ocr`) paths use the same unit.
 servers:
   - url: http://localhost:8080
 security:
@@ -17,7 +23,7 @@ paths:
   /v1/ocr:
     post:
       operationId: recognize
-      summary: Run OCR on an image
+      summary: Run OCR on an image or PDF
       description: |
         Send the file either as the raw request body, or as `multipart/form-data` with a `file` part.
         Options are accepted as query parameters, or as extra multipart form fields (query values are
@@ -27,8 +33,8 @@ paths:
         - { name: granularity, in: query, schema: { type: string, enum: [lines, words], default: lines } }
         - { name: includePlainText, in: query, schema: { type: boolean, default: false } }
         - { name: minConfidence, in: query, schema: { type: number, minimum: 0, maximum: 1, default: 0.8 }, description: "Words below this confidence are listed in lowConfidenceSpans. Has no effect while the recognizer reports no confidence (see OcrDocument)." }
-        - { name: pages, in: query, schema: { type: string }, description: "RESERVED for PDF support. Accepted and ignored." }
-        - { name: pdfMode, in: query, schema: { type: string, enum: [auto, text-only, ocr-only] }, description: "RESERVED for PDF support. Accepted and ignored." }
+        - { name: pages, in: query, schema: { type: string, example: "1,3-4" }, description: "PDF only: 1-based pages to process, e.g. `2`, `1-3`, `1,3-4`. Default: all pages. Malformed values, 0, reversed ranges and pages past the end of the document are `invalid_request`. Validated but ignored for images. The number of selected pages must not exceed `limits.maxPages` (`too_large`)." }
+        - { name: pdfMode, in: query, schema: { type: string, enum: [auto, text-only, ocr-only], default: auto }, description: "PDF only, decided per page. `auto`: use the text layer when it has at least 20 non-whitespace characters, otherwise rasterize and OCR. `text-only`: text layer only (pages without text have no lines). `ocr-only`: always rasterize and OCR. Ignored for images." }
       requestBody:
         required: true
         content:
@@ -47,7 +53,7 @@ paths:
                 includePlainText: { type: boolean }
                 minConfidence: { type: number }
                 pages: { type: string }
-                pdfMode: { type: string }
+                pdfMode: { type: string, enum: [auto, text-only, ocr-only] }
       responses:
         "200":
           description: Recognized document
@@ -63,7 +69,7 @@ paths:
   /v1/health:
     get:
       operationId: health
-      summary: Liveness and model status
+      summary: Liveness, model and PDF status
       security: []
       responses:
         "200":
@@ -76,6 +82,7 @@ paths:
                 properties:
                   status: { type: string, example: ok }
                   modelsLoaded: { type: boolean }
+                  pdfSupported: { type: boolean, description: "false when libpdfium could not be loaded; images still work, PDFs get unsupported_format." }
   /v1/info:
     get:
       operationId: info
@@ -101,13 +108,13 @@ components:
       description: "Missing or invalid API key (code `unauthorized`)."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     TooLarge:
-      description: "Body bigger than the byte limit, or image above the pixel limit (code `too_large`)."
+      description: "Body bigger than the byte limit, image above the pixel limit, or a PDF whose selected page count exceeds `limits.maxPages` (code `too_large`)."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     UnsupportedFormat:
-      description: "Unknown file type, or PDF/HEIC (not supported yet) (code `unsupported_format`)."
+      description: "Unknown file type, HEIC, or PDF while libpdfium is not loaded (code `unsupported_format`)."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     DecodeFailed:
-      description: "The file is corrupt or cannot be decoded (code `decode_failed`; `pdf_encrypted` and `pdf_corrupt` are reserved for PDF support)."
+      description: "The file is corrupt or cannot be decoded: `decode_failed` (image), `pdf_encrypted` (password-protected PDF), `pdf_corrupt` (unparseable/truncated PDF)."
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Internal:
       description: "Unexpected failure, including a panic inside a request (code `internal`)."
@@ -129,7 +136,7 @@ components:
     BBox:
       type: object
       required: [x, y, w, h]
-      description: Pixels, origin top-left, in the coordinate space of the EXIF-oriented input image.
+      description: "Pixels, origin top-left. Images: the coordinate space of the EXIF-oriented input image. PDF pages: pixels at the page's `dpi` (see Page)."
       properties:
         x: { type: integer }
         y: { type: integer }
@@ -167,7 +174,7 @@ components:
         minConfidence:
           type: number
           nullable: true
-          description: "Lowest word confidence in the line. null while the recognizer reports no confidence (currently always)."
+          description: "Lowest word confidence in the line. 1.0 on pdf_text pages; null on image/pdf_ocr pages while the recognizer reports no confidence."
         lowConfidenceSpans:
           type: array
           items: { $ref: "#/components/schemas/Span" }
@@ -180,10 +187,14 @@ components:
       type: object
       required: [index, width, height, source, rotationDegrees, averageConfidence, lines]
       properties:
-        index: { type: integer }
-        width: { type: integer }
+        index: { type: integer, description: "0-based page number in the source document (0 for images). With `pages`, this is the original page number, not the position in the array." }
+        width: { type: integer, description: "Pixels (PDF: points x dpi/72)." }
         height: { type: integer }
-        source: { type: string, enum: [image, pdf_text, pdf_ocr], description: "Phase 1 always returns image." }
+        dpi:
+          type: number
+          nullable: true
+          description: "PDF pages only (null for images): DPI of this page's pixel unit (1 px = 72/dpi points). Normally the server's render DPI (default 200); lower when the page would exceed the pixel limit. Same unit on pdf_text and pdf_ocr pages."
+        source: { type: string, enum: [image, pdf_text, pdf_ocr], description: "image: an image file. pdf_text: PDF text layer (word confidence 1.0). pdf_ocr: PDF page rasterized and recognized." }
         rotationDegrees:
           type: integer
           enum: [0, 90, 180, 270]
@@ -191,7 +202,7 @@ components:
         averageConfidence:
           type: number
           nullable: true
-          description: "Mean word confidence. null while the recognizer reports no confidence (currently always)."
+          description: "Mean word confidence. 1.0 on pdf_text pages; null on image/pdf_ocr pages while the recognizer reports no confidence."
         lines:
           type: array
           items: { $ref: "#/components/schemas/Line" }
@@ -204,11 +215,12 @@ components:
         durationMs: { type: integer, format: int64 }
         pages:
           type: array
+          description: "One entry for an image; for a PDF one per selected page, in document order. `line.index` is unique across all pages."
           items: { $ref: "#/components/schemas/Page" }
         plainText:
           type: string
           nullable: true
-          description: Only set when includePlainText=true.
+          description: "Only set when includePlainText=true. Lines joined with newlines; pages with text separated by a blank line."
     Info:
       type: object
       properties:
@@ -217,8 +229,17 @@ components:
         formats:
           type: object
           properties:
-            supported: { type: array, items: { type: string } }
+            supported: { type: array, items: { type: string }, description: "Includes `pdf` only when libpdfium is loaded." }
             detectedUnsupported: { type: array, items: { type: string } }
+        pdf:
+          type: object
+          description: PDF support status and defaults.
+          properties:
+            available: { type: boolean }
+            renderDpi: { type: number, nullable: true, description: "Rasterization DPI / coordinate unit; null when PDF is unavailable." }
+            modes: { type: array, items: { type: string } }
+            defaultMode: { type: string }
+            autoMinTextChars: { type: integer, description: "auto mode: minimum non-whitespace text-layer characters for a page to use the text layer." }
         profiles: { type: array, items: { type: string } }
         limits:
           type: object
@@ -226,4 +247,4 @@ components:
             maxBodyBytes: { type: integer }
             maxPixels: { type: integer }
             inferenceSlots: { type: integer }
-            maxPages: { type: integer, nullable: true, description: "null until PDF support." }
+            maxPages: { type: integer, nullable: true, description: "Max pages processed per PDF (after `pages`); more is `too_large`. null when PDF is unavailable." }

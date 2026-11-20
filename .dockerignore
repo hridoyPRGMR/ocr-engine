@@ -2,3 +2,4 @@ target
 .git
 models/*.onnx
 models/*.rten
+vendor

@@ -11,6 +11,8 @@ serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 thiserror = "2"
 tracing = "0.1"
+pdfium-render = "0.9.5"
 
 [dev-dependencies]
 ab_glyph = "0.2"
+lopdf = "0.47"

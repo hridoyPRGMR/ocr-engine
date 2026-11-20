@@ -7,6 +7,7 @@ pub mod engine;
 pub mod error;
 pub mod format;
 pub mod layout;
+pub mod pdf;
 pub mod preprocess;
 pub mod recognize;
 
@@ -16,3 +17,4 @@ pub use engine::{
 };
 pub use error::{ErrorCode, OcrError, Result};
 pub use format::{detect_format, FileFormat, DETECTED_UNSUPPORTED_FORMATS, SUPPORTED_FORMATS};
+pub use pdf::{PageSelection, PdfConfig, PdfMode, MIN_TEXT_CHARS};

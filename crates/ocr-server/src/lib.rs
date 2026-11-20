@@ -10,8 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use ocr_core::{
-    Engine, ErrorCode, Granularity, OcrError, OcrOptions, DETECTED_UNSUPPORTED_FORMATS,
-    ENGINE_VERSION, SUPPORTED_FORMATS,
+    Engine, ErrorCode, Granularity, OcrError, OcrOptions, PageSelection, PdfMode, ENGINE_VERSION,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -23,6 +22,8 @@ use tracing::{error, info, warn};
 pub struct ServerConfig {
     pub max_body_bytes: usize,
     pub max_pixels: u64,
+    /// Max pages per PDF (reported by `/v1/info`; enforced by the engine's `Limits`).
+    pub max_pages: usize,
     pub inference_slots: usize,
     /// key name -> secret
     pub api_keys: Vec<(String, String)>,
@@ -133,22 +134,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-async fn health() -> Json<serde_json::Value> {
+async fn health(State(s): State<Arc<AppState>>) -> Json<serde_json::Value> {
     // The server only starts listening after models are loaded, so reaching here implies loaded.
-    Json(json!({ "status": "ok", "modelsLoaded": true }))
+    // `pdfSupported` is false when libpdfium could not be loaded (images still work).
+    Json(json!({ "status": "ok", "modelsLoaded": true, "pdfSupported": s.engine.pdf_supported() }))
 }
 
 async fn info_handler(State(s): State<Arc<AppState>>) -> Json<serde_json::Value> {
     Json(json!({
         "engineVersion": ENGINE_VERSION,
         "modelVersion": s.engine.model_version(),
-        "formats": { "supported": SUPPORTED_FORMATS, "detectedUnsupported": DETECTED_UNSUPPORTED_FORMATS },
+        "formats": { "supported": s.engine.supported_formats(), "detectedUnsupported": s.engine.detected_unsupported_formats() },
+        "pdf": {
+            "available": s.engine.pdf_supported(),
+            "renderDpi": s.engine.pdf_render_dpi(),
+            "modes": ["auto", "text-only", "ocr-only"],
+            "defaultMode": "auto",
+            "autoMinTextChars": ocr_core::MIN_TEXT_CHARS
+        },
         "profiles": s.engine.profile_names(),
         "limits": {
             "maxBodyBytes": s.config.max_body_bytes,
             "maxPixels": s.config.max_pixels,
             "inferenceSlots": s.config.inference_slots,
-            "maxPages": null
+            "maxPages": s.engine.pdf_supported().then_some(s.config.max_pages)
         }
     }))
 }
@@ -185,11 +194,9 @@ struct Params {
     granularity: Option<String>,
     include_plain_text: Option<String>,
     min_confidence: Option<String>,
-    /// Reserved (PDF, later phase): accepted and ignored.
-    #[allow(dead_code)]
+    /// PDF only: 1-based page ranges (`2`, `1-3`, `1,3-4`).
     pages: Option<String>,
-    /// Reserved (PDF, later phase): accepted and ignored.
-    #[allow(dead_code)]
+    /// PDF only: `auto` | `text-only` | `ocr-only`.
     pdf_mode: Option<String>,
 }
 
@@ -237,6 +244,12 @@ impl Params {
                 .ok_or_else(|| {
                     ApiError::invalid("minConfidence must be a number between 0 and 1")
                 })?;
+        }
+        if let Some(p) = self.pages {
+            o.pages = Some(PageSelection::parse(&p)?);
+        }
+        if let Some(m) = self.pdf_mode {
+            o.pdf_mode = PdfMode::parse(&m)?;
         }
         Ok(o)
     }
@@ -351,10 +364,11 @@ async fn ocr(
         Ok((doc, t)) => {
             info!(
                 api_key = %key_name, profile = %profile, bytes,
-                decode_ms = t.decode_ms, preprocess_ms = t.preprocess_ms,
+                decode_ms = t.decode_ms, pdf_ms = t.pdf_ms, preprocess_ms = t.preprocess_ms,
                 recognize_ms = t.recognize_ms, layout_ms = t.layout_ms,
                 total_ms = started.elapsed().as_millis() as u64,
-                lines = doc.pages[0].lines.len(), status = 200, "ocr ok"
+                pages = t.pages, lines = doc.pages.iter().map(|p| p.lines.len()).sum::<usize>(),
+                status = 200, "ocr ok"
             );
             Ok(Json(doc).into_response())
         }
@@ -388,6 +402,40 @@ mod tests {
         let mut bad = Params::default();
         bad.set("minConfidence", "2".into());
         assert!(bad.into_options().is_err());
+    }
+
+    #[test]
+    fn pdf_params_validation() {
+        let mut p = Params::default();
+        p.set("pages", "1,3-4".into());
+        p.set("pdfMode", "ocr-only".into());
+        let o = p.into_options().unwrap();
+        assert_eq!(o.pdf_mode, PdfMode::OcrOnly);
+        assert_eq!(o.pages.unwrap().resolve(5).unwrap(), vec![0, 2, 3]);
+        for (k, v) in [
+            ("pages", "0"),
+            ("pages", "3-1"),
+            ("pages", "x"),
+            ("pdfMode", "fast"),
+        ] {
+            let mut bad = Params::default();
+            bad.set(k, v.into());
+            assert!(bad.into_options().is_err(), "{k}={v}");
+        }
+    }
+
+    #[test]
+    fn pdf_error_codes_map_to_422_and_too_large_to_413() {
+        let status = |c| ApiError::from(OcrError::new(c, "x")).status;
+        assert_eq!(
+            status(ErrorCode::PdfEncrypted),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(
+            status(ErrorCode::PdfCorrupt),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+        assert_eq!(status(ErrorCode::TooLarge), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]

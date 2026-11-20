@@ -24,16 +24,19 @@ impl FileFormat {
         }
     }
 
-    /// Formats the engine can currently process.
+    /// Formats that can be decoded as a single image (PDF is handled by the PDF path when
+    /// libpdfium is loaded; HEIC is not supported).
     pub fn is_supported(self) -> bool {
         !matches!(self, FileFormat::Pdf | FileFormat::Heic)
     }
 }
 
-/// Formats that are fully supported in this build.
+/// Image formats that are always supported. `pdf` is added at runtime when libpdfium is loaded
+/// (see `Engine::supported_formats`).
 pub const SUPPORTED_FORMATS: &[&str] = &["jpeg", "png", "webp", "tiff"];
-/// Formats that are detected but rejected with `unsupported_format` for now.
-pub const DETECTED_UNSUPPORTED_FORMATS: &[&str] = &["pdf", "heic"];
+/// Formats that are detected but rejected with `unsupported_format`. `pdf` is listed here at
+/// runtime only when libpdfium is not available (see `Engine::detected_unsupported_formats`).
+pub const DETECTED_UNSUPPORTED_FORMATS: &[&str] = &["heic"];
 
 const HEIC_BRANDS: &[&[u8; 4]] = &[
     b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"mif1", b"msf1",
@@ -72,7 +75,7 @@ pub fn require_supported(data: &[u8]) -> Result<FileFormat> {
     match detect_format(data) {
         Some(f) if f.is_supported() => Ok(f),
         Some(FileFormat::Pdf) => Err(OcrError::unsupported(
-            "PDF input is detected but not supported yet (planned for a later release)",
+            "PDF input needs the PDF path (libpdfium); it is not available here",
         )),
         Some(FileFormat::Heic) => Err(OcrError::unsupported(
             "HEIC input is detected but not supported yet; convert to JPEG or PNG",

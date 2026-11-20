@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ocr_core::{Engine, EngineConfig, Limits};
+use ocr_core::{Engine, EngineConfig, Limits, PdfConfig};
 use ocr_server::{build_router, AppState, ServerConfig};
 use tracing::{error, info};
 
@@ -32,9 +32,11 @@ async fn main() {
         .map(|n| n.get())
         .unwrap_or(1);
     let max_pixels: u64 = env_parse("OCR_MAX_PIXELS", 40_000_000);
+    let max_pages: usize = env_parse("OCR_MAX_PAGES", 20);
     let cfg = ServerConfig {
         max_body_bytes: env_parse("OCR_MAX_BODY_BYTES", 10 * 1024 * 1024),
         max_pixels,
+        max_pages,
         inference_slots: env_parse("OCR_INFERENCE_SLOTS", cpus),
         api_keys: ServerConfig::parse_api_keys(&std::env::var("OCR_API_KEYS").unwrap_or_default()),
     };
@@ -47,7 +49,14 @@ async fn main() {
         detection_model: models_dir.join("text-detection.onnx"),
         recognition_model: models_dir.join("text-recognition.onnx"),
         profiles_path: std::env::var("OCR_PROFILES_PATH").ok().map(PathBuf::from),
-        limits: Limits { max_pixels },
+        limits: Limits {
+            max_pixels,
+            max_pages,
+        },
+        pdf: PdfConfig {
+            pdfium_path: std::env::var("OCR_PDFIUM_PATH").ok().map(PathBuf::from),
+            render_dpi: env_parse("OCR_PDF_DPI", 200.0),
+        },
     })
     .unwrap_or_else(|e| {
         error!(error = %e, "failed to load models (run scripts/download-models.sh)");
@@ -59,6 +68,9 @@ async fn main() {
         "models loaded"
     );
 
+    if !engine.pdf_supported() {
+        tracing::warn!("PDF support is disabled (libpdfium not loaded); images are still served");
+    }
     let addr: SocketAddr = std::env::var("OCR_BIND")
         .unwrap_or_else(|_| "0.0.0.0:8080".into())
         .parse()

@@ -9,9 +9,9 @@ pub enum ErrorCode {
     UnsupportedFormat,
     TooLarge,
     DecodeFailed,
-    /// Reserved for Phase 2 (PDF).
+    /// Password-protected / encrypted PDF.
     PdfEncrypted,
-    /// Reserved for Phase 2 (PDF).
+    /// PDF that cannot be parsed or has unreadable pages.
     PdfCorrupt,
     /// Unknown profile, bad option value, ...
     InvalidRequest,
