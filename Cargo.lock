@@ -1035,6 +1035,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocr-eval"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ocr-core",
+ "serde",
+ "serde_json",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "ocr-server"
 version = "0.1.0"
 dependencies = [

@@ -3,3 +3,7 @@ models/*.rten
 models/*.onnx
 models/*.tmp
 vendor/
+
+# eval outputs (regenerate; see eval/results/README.md)
+eval/results/*
+!eval/results/README.md

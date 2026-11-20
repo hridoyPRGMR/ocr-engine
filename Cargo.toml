@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ocr-core", "crates/ocr-server", "crates/ocr-cli"]
+members = ["crates/ocr-core", "crates/ocr-server", "crates/ocr-cli", "crates/ocr-eval"]
 
 [workspace.package]
 version = "0.1.0"
