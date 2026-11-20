@@ -169,19 +169,23 @@ rely on `minConfidence` for gating yet.
 
 ## Preprocessing profiles
 
-`config/profiles.toml` (embedded; override with `OCR_PROFILES_PATH`). Order: downscale (never
-upscales) -> grayscale -> contrast stretch -> adaptive threshold -> deskew. Implemented: downscale,
+`config/profiles.toml` (embedded; override with `OCR_PROFILES_PATH`). Order: downscale (or, for small
+images, optional upscale via `upscale_min_short_side`) -> grayscale -> contrast stretch -> adaptive threshold -> deskew. Implemented: downscale,
 grayscale, percentile contrast, local-mean adaptive threshold (off by default, can hurt clean
 images), projection-profile deskew (+/- a configurable angle; reported boxes are then in the
 deskewed image's coordinates, same canvas size). **`perspective` is a reserved no-op** (a warning is
 logged if enabled). Contrast/threshold/deskew imply grayscale. Boxes are always mapped back from the
-downscaled image to the EXIF-oriented original size.
+downscaled/upscaled image to the EXIF-oriented original size (so upscaling does not change the
+coordinate system; the deskew caveat above still applies).
 
 ## Layout reconstruction
 
 Words are grouped into lines by vertical-centre tolerance (0.5 x median word height), sorted left to
 right, and split into columns where the horizontal gap exceeds `column_gap` (per profile) x median word
-height. Lines are numbered across the document. `line.text` pads between columns proportionally to the
+height. With a profile's `slope_aware = true` (receipt, photo) the grouping instead follows the local text
+baseline angle, estimated from the recogniser's own text lines and interpolated down the page, so rows of
+tilted or perspective-distorted photos stay together (a word's perpendicular offset from its line, not
+its raw Y, is compared). Lines are numbered across the document. `line.text` pads between columns proportionally to the
 gap. `rotationDegrees` is the clockwise EXIF rotation that was applied; it is not a deskew angle.
 Block/paragraph grouping from section 3.4 is not implemented yet.
 

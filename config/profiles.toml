@@ -13,7 +13,17 @@
 #                       the image back. Reported boxes are then in the deskewed image's coordinates
 #                       (same canvas size as the EXIF-oriented input).
 #   perspective         RESERVED, currently a no-op (a warning is logged if enabled).
+#   upscale_min_short_side  upscale images whose short side is below this many pixels (0 = off), by at
+#                       most `upscale_max_factor` (default 2.0) and never below 1.25x. Helps tiny photos; do
+#                       not set it near/above ~800: the text detector works on a fixed ~800x600 input, so
+#                       larger images are shrunk again and get worse. Reported boxes stay in original
+#                       image coordinates.
 #   column_gap          layout: horizontal gap, in median word heights, that starts a new column.
+#   slope_aware         layout: group words into lines along the local baseline angle (estimated from the
+#                       recogniser's own text lines, following perspective/curl down the page) instead of
+#                       horizontal bands. Fixes prices landing one row off on tilted photos.
+#   line_tolerance      layout: vertical-centre tolerance (in median word heights, default 0.5) for words
+#                       to share a line.
 
 [profiles.document]
 max_side = 3000
@@ -26,16 +36,19 @@ perspective = false
 column_gap = 2.0
 
 [profiles.receipt]
-# Thermal paper: stronger contrast, narrower column gap so item name and price separate.
+# Receipt photos: narrower column gap so item name and price separate.
 max_side = 3500
 grayscale = true
 contrast = true
-contrast_clip = 0.02
+contrast_clip = 0.01
 adaptive_threshold = false
 deskew = true
 deskew_max_degrees = 8.0
 perspective = false
 column_gap = 1.5
+slope_aware = true
+upscale_min_short_side = 600
+upscale_max_factor = 3.0
 
 [profiles.photo]
 # Camera photos of documents: small rotations are common.
@@ -48,3 +61,6 @@ deskew = true
 deskew_max_degrees = 15.0
 perspective = false   # reserved: perspective correction is not implemented
 column_gap = 2.0
+slope_aware = true
+upscale_min_short_side = 600
+upscale_max_factor = 3.0

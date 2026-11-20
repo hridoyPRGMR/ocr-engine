@@ -14,13 +14,30 @@ pub struct Preprocessed {
 }
 
 pub fn preprocess(img: DynamicImage, p: &Profile) -> Preprocessed {
-    // 1. Downscale (never upscale).
+    // 1. Downscale to `max_side`; or upscale small images so the short side reaches
+    //    `upscale_min_short_side` (capped at `upscale_max_factor` and at `max_side`).
     let (w0, h0) = (img.width(), img.height());
     let longest = w0.max(h0);
-    let (mut img, scale) = if p.max_side > 0 && longest > p.max_side {
-        let s = p.max_side as f32 / longest as f32;
-        let nw = ((w0 as f32 * s).round() as u32).max(1);
-        let nh = ((h0 as f32 * s).round() as u32).max(1);
+    let shortest = w0.min(h0);
+    let target_scale = if p.max_side > 0 && longest > p.max_side {
+        p.max_side as f32 / longest as f32
+    } else if p.upscale_min_short_side > 0 && shortest < p.upscale_min_short_side {
+        let mut s = (p.upscale_min_short_side as f32 / shortest as f32).min(p.upscale_max_factor);
+        if p.max_side > 0 {
+            s = s.min(p.max_side as f32 / longest as f32);
+        }
+        // Skip marginal upscales: resampling alone costs sharpness for no gain.
+        if s < 1.25 {
+            1.0
+        } else {
+            s
+        }
+    } else {
+        1.0
+    };
+    let (mut img, scale) = if (target_scale - 1.0).abs() > 0.01 {
+        let nw = ((w0 as f32 * target_scale).round() as u32).max(1);
+        let nh = ((h0 as f32 * target_scale).round() as u32).max(1);
         (
             img.resize_exact(nw, nh, FilterType::Lanczos3),
             nw as f32 / w0 as f32,
@@ -302,5 +319,29 @@ mod tests {
         // Rotating the skewed image by `est` should undo the 4 degree rotation.
         assert!((est + 4.0).abs() < 0.6, "est {est}");
         assert!(estimate_skew(&g, 10.0).abs() < 0.3);
+    }
+
+    fn profile_with(extra: &str) -> Profile {
+        let toml = format!("[profiles.document]\n[profiles.x]\n{extra}\n");
+        crate::config::Profiles::from_toml(&toml)
+            .unwrap()
+            .get("x")
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn upscales_small_images_and_reports_scale() {
+        let img = DynamicImage::ImageLuma8(GrayImage::from_pixel(250, 300, Luma([200])));
+        let p = profile_with("upscale_min_short_side = 600\nupscale_max_factor = 3.0");
+        let out = preprocess(img.clone(), &p);
+        assert_eq!(out.image.width(), 600);
+        assert!((out.scale - 2.4).abs() < 0.01);
+        // Disabled by default; marginal upscales (< 1.25x) are skipped; factor is capped.
+        assert_eq!(preprocess(img.clone(), &profile_with("")).scale, 1.0);
+        let marginal = DynamicImage::ImageLuma8(GrayImage::new(520, 700));
+        assert_eq!(preprocess(marginal, &p).scale, 1.0);
+        let capped = profile_with("upscale_min_short_side = 600\nupscale_max_factor = 2.0");
+        assert_eq!(preprocess(img, &capped).image.width(), 500);
     }
 }

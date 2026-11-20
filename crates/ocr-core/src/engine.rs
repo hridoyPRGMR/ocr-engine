@@ -274,7 +274,8 @@ impl Engine {
                 column_gap: profile.column_gap,
                 min_confidence: opts.min_confidence,
                 include_words: opts.granularity == Granularity::Words,
-                ..Default::default()
+                slope_aware: profile.slope_aware,
+                line_tolerance: profile.line_tolerance,
             },
             first_index,
         )

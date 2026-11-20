@@ -79,6 +79,7 @@ impl Recognizer {
 
         let mut words = Vec::new();
         for line in lines.into_iter().flatten() {
+            let hint = line_angle(&line);
             for word in line.words() {
                 let text = word.to_string();
                 if text.trim().is_empty() {
@@ -94,9 +95,50 @@ impl Recognizer {
                         h: r.height(),
                     },
                     confidence: None,
+                    angle_hint: hint,
                 });
             }
         }
         Ok(words)
     }
+}
+
+/// Baseline angle of a recognised line (degrees, text running down to the right is positive) from
+/// a least-squares fit of character centres, with the character count as weight. `None` for lines
+/// too short to give a reliable slope.
+fn line_angle(line: &ocrs::TextLine) -> Option<(f32, f32)> {
+    let pts: Vec<(f32, f32)> = line
+        .chars()
+        .iter()
+        .filter(|c| c.char != ' ')
+        .map(|c| {
+            (
+                (c.rect.left() + c.rect.right()) as f32 / 2.0,
+                (c.rect.top() + c.rect.bottom()) as f32 / 2.0,
+            )
+        })
+        .collect();
+    let n = pts.len() as f32;
+    if pts.len() < 6 {
+        return None;
+    }
+    let mean_h = line
+        .chars()
+        .iter()
+        .map(|c| c.rect.height() as f32)
+        .sum::<f32>()
+        / line.chars().len() as f32;
+    let (mx, my) = (
+        pts.iter().map(|p| p.0).sum::<f32>() / n,
+        pts.iter().map(|p| p.1).sum::<f32>() / n,
+    );
+    let sxx: f32 = pts.iter().map(|p| (p.0 - mx) * (p.0 - mx)).sum();
+    let sxy: f32 = pts.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum();
+    let span = pts.iter().map(|p| p.0).fold(f32::MIN, f32::max)
+        - pts.iter().map(|p| p.0).fold(f32::MAX, f32::min);
+    if sxx <= 0.0 || span < 3.0 * mean_h.max(1.0) {
+        return None;
+    }
+    let ang = (sxy / sxx).atan().to_degrees();
+    ang.is_finite().then_some((ang, n))
 }

@@ -316,6 +316,7 @@ impl WordBuilder {
                     text: std::mem::take(&mut self.text),
                     bbox: b,
                     confidence: Some(1.0),
+                    angle_hint: None,
                 });
             }
         }
