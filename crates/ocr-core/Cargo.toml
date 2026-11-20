@@ -1,0 +1,16 @@
+[package]
+name = "ocr-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ocrs = "0.14"
+rten = "0.28"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "tiff"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+thiserror = "2"
+tracing = "0.1"
+
+[dev-dependencies]
+ab_glyph = "0.2"

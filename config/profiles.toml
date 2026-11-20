@@ -1,0 +1,50 @@
+# Preprocessing profiles. Each profile is configuration, not code: add a table to add a profile.
+# This file is embedded in the binary as the default; override with OCR_PROFILES_PATH / --profiles.
+#
+# Pipeline order: downscale -> grayscale -> contrast -> adaptive_threshold -> deskew.
+#
+#   max_side            downscale so the longest side is at most this many pixels (never upscales)
+#   grayscale           convert to 8-bit luma
+#   contrast            percentile contrast stretch; `contrast_clip` is the fraction clipped at each end
+#   adaptive_threshold  local-mean binarisation (hard black/white). Can hurt the neural recogniser on
+#                       clean images; useful for faint thermal paper. `threshold_block` is the window
+#                       as a fraction of image width, `threshold_bias` the darkness margin (0..1).
+#   deskew              estimate small skew (+/- `deskew_max_degrees`) by projection profile and rotate
+#                       the image back. Reported boxes are then in the deskewed image's coordinates
+#                       (same canvas size as the EXIF-oriented input).
+#   perspective         RESERVED, currently a no-op (a warning is logged if enabled).
+#   column_gap          layout: horizontal gap, in median word heights, that starts a new column.
+
+[profiles.document]
+max_side = 3000
+grayscale = true
+contrast = true
+contrast_clip = 0.005
+adaptive_threshold = false
+deskew = false
+perspective = false
+column_gap = 2.0
+
+[profiles.receipt]
+# Thermal paper: stronger contrast, narrower column gap so item name and price separate.
+max_side = 3500
+grayscale = true
+contrast = true
+contrast_clip = 0.02
+adaptive_threshold = false
+deskew = true
+deskew_max_degrees = 8.0
+perspective = false
+column_gap = 1.5
+
+[profiles.photo]
+# Camera photos of documents: small rotations are common.
+max_side = 3000
+grayscale = true
+contrast = true
+contrast_clip = 0.01
+adaptive_threshold = false
+deskew = true
+deskew_max_degrees = 15.0
+perspective = false   # reserved: perspective correction is not implemented
+column_gap = 2.0

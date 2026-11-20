@@ -1,0 +1,229 @@
+openapi: 3.0.3
+info:
+  title: OCR Engine API
+  version: 1.0.0
+  description: |
+    Generic, stateless OCR service: turns an image into positioned text.
+    Contains no business logic (receipts, invoices, ...). Nothing is stored.
+
+    Contract stability: within `/v1` only additive changes are made. Clients must ignore unknown fields.
+    Phase 1 supports images only (JPEG, PNG, WebP, TIFF). PDF and HEIC are detected and rejected with
+    `unsupported_format`.
+servers:
+  - url: http://localhost:8080
+security:
+  - ApiKey: []
+paths:
+  /v1/ocr:
+    post:
+      operationId: recognize
+      summary: Run OCR on an image
+      description: |
+        Send the file either as the raw request body, or as `multipart/form-data` with a `file` part.
+        Options are accepted as query parameters, or as extra multipart form fields (query values are
+        overridden by form fields of the same name).
+      parameters:
+        - { name: profile, in: query, schema: { type: string, default: document }, description: "Preprocessing profile name (built-in: document, receipt, photo; more can be configured)." }
+        - { name: granularity, in: query, schema: { type: string, enum: [lines, words], default: lines } }
+        - { name: includePlainText, in: query, schema: { type: boolean, default: false } }
+        - { name: minConfidence, in: query, schema: { type: number, minimum: 0, maximum: 1, default: 0.8 }, description: "Words below this confidence are listed in lowConfidenceSpans. Has no effect while the recognizer reports no confidence (see OcrDocument)." }
+        - { name: pages, in: query, schema: { type: string }, description: "RESERVED for PDF support. Accepted and ignored." }
+        - { name: pdfMode, in: query, schema: { type: string, enum: [auto, text-only, ocr-only] }, description: "RESERVED for PDF support. Accepted and ignored." }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+          image/*:
+            schema: { type: string, format: binary }
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+                profile: { type: string }
+                granularity: { type: string, enum: [lines, words] }
+                includePlainText: { type: boolean }
+                minConfidence: { type: number }
+                pages: { type: string }
+                pdfMode: { type: string }
+      responses:
+        "200":
+          description: Recognized document
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OcrDocument" }
+        "400": { $ref: "#/components/responses/InvalidRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "413": { $ref: "#/components/responses/TooLarge" }
+        "415": { $ref: "#/components/responses/UnsupportedFormat" }
+        "422": { $ref: "#/components/responses/DecodeFailed" }
+        "500": { $ref: "#/components/responses/Internal" }
+  /v1/health:
+    get:
+      operationId: health
+      summary: Liveness and model status
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, modelsLoaded]
+                properties:
+                  status: { type: string, example: ok }
+                  modelsLoaded: { type: boolean }
+  /v1/info:
+    get:
+      operationId: info
+      summary: Versions, supported formats and limits
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Info" }
+components:
+  securitySchemes:
+    ApiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+  responses:
+    InvalidRequest:
+      description: "Bad option value, unknown profile, empty body, malformed multipart (code `invalid_request`)."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Unauthorized:
+      description: "Missing or invalid API key (code `unauthorized`)."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    TooLarge:
+      description: "Body bigger than the byte limit, or image above the pixel limit (code `too_large`)."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    UnsupportedFormat:
+      description: "Unknown file type, or PDF/HEIC (not supported yet) (code `unsupported_format`)."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    DecodeFailed:
+      description: "The file is corrupt or cannot be decoded (code `decode_failed`; `pdf_encrypted` and `pdf_corrupt` are reserved for PDF support)."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Internal:
+      description: "Unexpected failure, including a panic inside a request (code `internal`)."
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Stable machine-readable code. New codes may be added within /v1.
+              enum: [unauthorized, invalid_request, unsupported_format, too_large, decode_failed, pdf_encrypted, pdf_corrupt, internal, not_found]
+            message: { type: string }
+    BBox:
+      type: object
+      required: [x, y, w, h]
+      description: Pixels, origin top-left, in the coordinate space of the EXIF-oriented input image.
+      properties:
+        x: { type: integer }
+        y: { type: integer }
+        w: { type: integer }
+        h: { type: integer }
+    Column:
+      type: object
+      required: [text, bbox]
+      properties:
+        text: { type: string }
+        bbox: { $ref: "#/components/schemas/BBox" }
+    Span:
+      type: object
+      required: [text, confidence]
+      properties:
+        text: { type: string }
+        confidence: { type: number }
+    Word:
+      type: object
+      required: [text, bbox, confidence]
+      properties:
+        text: { type: string }
+        bbox: { $ref: "#/components/schemas/BBox" }
+        confidence: { type: number, nullable: true }
+    Line:
+      type: object
+      required: [index, text, bbox, columns, minConfidence, lowConfidenceSpans, words]
+      properties:
+        index: { type: integer, description: Unique across the whole document. }
+        text: { type: string, description: "Columns joined with space padding proportional to the gap." }
+        bbox: { $ref: "#/components/schemas/BBox" }
+        columns:
+          type: array
+          items: { $ref: "#/components/schemas/Column" }
+        minConfidence:
+          type: number
+          nullable: true
+          description: "Lowest word confidence in the line. null while the recognizer reports no confidence (currently always)."
+        lowConfidenceSpans:
+          type: array
+          items: { $ref: "#/components/schemas/Span" }
+        words:
+          type: array
+          nullable: true
+          items: { $ref: "#/components/schemas/Word" }
+          description: Only set when granularity=words.
+    Page:
+      type: object
+      required: [index, width, height, source, rotationDegrees, averageConfidence, lines]
+      properties:
+        index: { type: integer }
+        width: { type: integer }
+        height: { type: integer }
+        source: { type: string, enum: [image, pdf_text, pdf_ocr], description: "Phase 1 always returns image." }
+        rotationDegrees:
+          type: integer
+          enum: [0, 90, 180, 270]
+          description: Clockwise rotation applied from the EXIF orientation tag.
+        averageConfidence:
+          type: number
+          nullable: true
+          description: "Mean word confidence. null while the recognizer reports no confidence (currently always)."
+        lines:
+          type: array
+          items: { $ref: "#/components/schemas/Line" }
+    OcrDocument:
+      type: object
+      required: [engineVersion, modelVersion, durationMs, pages, plainText]
+      properties:
+        engineVersion: { type: string, example: 0.1.0 }
+        modelVersion: { type: string, example: "ocrs-0.14+f90fb86e" }
+        durationMs: { type: integer, format: int64 }
+        pages:
+          type: array
+          items: { $ref: "#/components/schemas/Page" }
+        plainText:
+          type: string
+          nullable: true
+          description: Only set when includePlainText=true.
+    Info:
+      type: object
+      properties:
+        engineVersion: { type: string }
+        modelVersion: { type: string }
+        formats:
+          type: object
+          properties:
+            supported: { type: array, items: { type: string } }
+            detectedUnsupported: { type: array, items: { type: string } }
+        profiles: { type: array, items: { type: string } }
+        limits:
+          type: object
+          properties:
+            maxBodyBytes: { type: integer }
+            maxPixels: { type: integer }
+            inferenceSlots: { type: integer }
+            maxPages: { type: integer, nullable: true, description: "null until PDF support." }
